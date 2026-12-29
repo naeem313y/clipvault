@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+
+# Local secrets & cookies
+.env
+.env.*
+cookies.txt
+*.cookies
+
+# Temp & build artifacts
+/tmp/
+clipvault_jobs/
+*.zip
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

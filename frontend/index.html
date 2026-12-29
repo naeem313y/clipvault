@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>ClipVault — Clean Multi-Platform Media Downloader</title>
+    <meta
+      name="description"
+      content="Save public reels, videos, Shorts, audio, GIFs, captions, and cover thumbnails from Instagram, YouTube, Facebook, X, Snapchat, TikTok, Pinterest, Reddit, and more with ClipVault."
+    />
+    <meta name="theme-color" content="#F5F5F7" id="metaThemeColor" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="ClipVault" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="/assets/favicon.png" />
+    <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/css/tokens.css" />
+    <link rel="stylesheet" href="/css/base.css" />
+    <link rel="stylesheet" href="/css/components.css" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("clipvault_theme") || "system";
+          var dark =
+            saved === "dark" ||
+            (saved === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (dark) {
+            document.documentElement.setAttribute("data-theme", "dark");
+            var m = document.getElementById("metaThemeColor");
+            if (m) m.setAttribute("content", "#0A0A0C");
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <header class="app-header" role="banner">
+      <div class="header-inner">
+        <button class="brand" type="button" data-nav="download" id="brandHomeBtn" aria-label="ClipVault Home">
+          <img class="brand-icon" src="/assets/icon-192.png" alt="ClipVault logo" width="30" height="30" />
+          <span>ClipVault</span>
+        </button>
+
+        <nav class="segmented-nav" aria-label="Primary navigation">
+          <button class="nav-pill active" type="button" data-nav="download" id="navDownload">Download</button>
+          <button class="nav-pill" type="button" data-nav="batch" id="navBatch">Batch</button>
+          <button class="nav-pill" type="button" data-nav="library" id="navLibrary">
+            Library <span class="nav-badge hidden" id="libraryCountBadge">0</span>
+          </button>
+          <button class="nav-pill" type="button" data-nav="platforms" id="navPlatforms">Platforms</button>
+          <button class="nav-pill" type="button" data-nav="about" id="navAbout">About</button>
+        </nav>
+
+        <div class="header-actions">
+          <button class="install-btn hidden" type="button" id="installPwaBtn" aria-label="Install ClipVault app">
+            <span id="installBtnIcon"></span>
+            <span>Install</span>
+          </button>
+          <button class="icon-btn" type="button" id="themeToggleBtn" aria-label="Toggle light or dark mode" title="Toggle theme"></button>
+        </div>
+      </div>
+    </header>
+
+    <main class="app-main" id="mainContent">
+      <!-- Download View -->
+      <section class="view-panel active" id="view-download" aria-label="Media downloader"></section>
+
+      <!-- Batch Queue View -->
+      <section class="view-panel" id="view-batch" aria-label="Batch downloader"></section>
+
+      <!-- Library View -->
+      <section class="view-panel" id="view-library" aria-label="Saved library"></section>
+
+      <!-- Platforms Guide View -->
+      <section class="view-panel" id="view-platforms" aria-label="Supported platforms"></section>
+
+      <!-- About & Credits View -->
+      <section class="view-panel" id="view-about" aria-label="About and credits"></section>
+    </main>
+
+    <footer class="app-footer" role="contentinfo">
+      <div class="footer-inner">
+        <span id="footerCopyright">ClipVault v1.0.0 · Made by Naeem Akhtar</span>
+        <div class="footer-links">
+          <a class="footer-link" id="footerInstagram" href="https://instagram.com/shy.is.character" target="_blank" rel="noopener noreferrer">Instagram</a>
+          <a class="footer-link" id="footerEmail" href="mailto:toolocean.site@gmail.com">Contact</a>
+          <button class="footer-link" type="button" data-open-donate="true" style="color:var(--accent);font-weight:560;">Support</button>
+          <button class="footer-link" type="button" data-nav="platforms">Platforms</button>
+          <button class="footer-link" type="button" data-nav="about" data-open-legal="disclaimer">Disclaimer</button>
+          <button class="footer-link" type="button" data-nav="about" data-open-legal="privacy">Privacy</button>
+        </div>
+      </div>
+    </footer>
+
+    <nav class="mobile-nav" aria-label="Mobile navigation" id="mobileNav"></nav>
+    <div id="donateModalRoot"></div>
+    <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+    <script type="module" src="/js/app.js"></script>
+  </body>
+</html>
