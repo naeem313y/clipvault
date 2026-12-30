@@ -2,20 +2,21 @@
   "name": "ClipVault — Multi-Platform Media Downloader",
   "short_name": "ClipVault",
   "description": "Save public reels, videos, Shorts, audio, GIFs, captions, and covers cleanly across Instagram, YouTube, Facebook, X, Snapchat, and more.",
-  "start_url": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
   "background_color": "#F5F5F7",
   "theme_color": "#0071E3",
   "icons": [
     {
-      "src": "/assets/icon-192.png",
+      "src": "./assets/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "/assets/icon-512.png",
+      "src": "./assets/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"

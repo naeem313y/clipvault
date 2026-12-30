@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import mimetypes
+import os
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
@@ -14,6 +15,7 @@ from urllib.parse import quote
 import httpx
 import qrcode
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -35,6 +37,24 @@ from .platforms import PLATFORMS, detect_platform, extract_urls, validate_public
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url="/api/docs")
+
+_raw_cors = os.environ.get("CLIPVAULT_CORS_ORIGINS", "*").strip()
+_cors_origins = [o.strip() for o in _raw_cors.split(",") if o.strip()] or ["*"]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+    expose_headers=[
+        "X-Total-Size",
+        "X-Offset",
+        "X-Chunk-Size",
+        "X-Next-Offset",
+        "X-Has-More",
+        "X-Filename",
+    ],
+)
 
 
 class InspectRequest(BaseModel):

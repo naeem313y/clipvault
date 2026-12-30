@@ -1,19 +1,20 @@
-const CACHE_NAME = "clipvault-shell-v5";
+const CACHE_NAME = "clipvault-shell-v6";
 const SHELL_ASSETS = [
-  "/",
-  "/index.html",
-  "/manifest.webmanifest",
-  "/css/tokens.css",
-  "/css/base.css",
-  "/css/components.css",
-  "/js/icons.js",
-  "/js/storage.js",
-  "/js/api.js",
-  "/js/ui.js",
-  "/js/app.js",
-  "/assets/icon-192.png",
-  "/assets/icon-512.png",
-  "/assets/favicon.png",
+  "./",
+  "./index.html",
+  "./manifest.webmanifest",
+  "./css/tokens.css",
+  "./css/base.css",
+  "./css/components.css",
+  "./js/icons.js",
+  "./js/storage.js",
+  "./js/api.js",
+  "./js/ui.js",
+  "./js/app.js",
+  "./assets/icon-192.png",
+  "./assets/icon-512.png",
+  "./assets/favicon.png",
+  "./assets/qr/qr-any.png",
 ];
 
 self.addEventListener("install", (event) => {
@@ -34,20 +35,20 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // Never intercept API calls, SSE streams, or non-GET requests
-  if (request.method !== "GET" || url.pathname.startsWith("/api/")) {
+  // Never intercept cross-origin API calls, /api/ calls, or non-GET requests
+  if (request.method !== "GET" || url.origin !== self.location.origin || url.pathname.includes("/api/")) {
     return;
   }
 
   event.respondWith(
     fetch(request)
       .then((response) => {
-        if (response && response.ok && url.origin === self.location.origin) {
+        if (response && response.ok) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
         }
         return response;
       })
-      .catch(() => caches.match(request).then((cached) => cached || caches.match("/")))
+      .catch(() => caches.match(request).then((cached) => cached || caches.match("./index.html")))
   );
 });

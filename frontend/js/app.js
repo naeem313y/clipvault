@@ -3,12 +3,17 @@ import {
   downloadInChunks,
   fetchDonateQr,
   fetchMeta,
+  getApiBase,
   getBatchStatus,
   inspectMedia,
+  isStaticHost,
+  isStaticHostNoBackend,
   proxyThumbUrl,
+  setApiBase,
   startBatchJobs,
   startDownloadJob,
   subscribeJobEvents,
+  testBackendConnection,
 } from "./api.js";
 import { icons, platformIcon } from "./icons.js";
 import {
@@ -301,6 +306,18 @@ function renderDownloadView() {
         </button>
       </div>
     </div>
+
+    ${
+      isStaticHostNoBackend()
+        ? `<div class="inline-alert info" role="status">
+            ${icons.info}
+            <div class="inline-alert-body">
+              <div class="inline-alert-title">Live UI on GitHub Pages — connect a backend to download</div>
+              <div>GitHub Pages only hosts static UI files (not Python / <code>yt-dlp</code> / <code>ffmpeg</code>). Deploy the included <code>render.yaml</code> Docker service on Render.com (or run <code>./start.sh</code> locally) and paste its URL in <button type="button" class="footer-link" data-nav="about" style="color:var(--accent);font-weight:600;">About → Server Connection</button>.</div>
+            </div>
+          </div>`
+        : ""
+    }
 
     ${
       state.inspectError
@@ -1599,9 +1616,14 @@ function renderPlatformsView() {
     </div>
 
     <div class="surface engine-strip">
-      <span><strong>Engine Status:</strong> yt-dlp ${esc(eng.yt_dlp_version || "ready")}</span>
-      <span><strong>ffmpeg:</strong> ${eng.ffmpeg_available ? "Available (Merge, MP3, Trim, Compress, GIF)" : "Missing (Direct MP4 only)"}</span>
-      <span><strong>Cookies Mode:</strong> ${eng.cookies_configured ? "Configured locally" : "Public links (Default)"}</span>
+      ${
+        isStaticHostNoBackend()
+          ? `<span><strong>Hosting:</strong> Static UI (GitHub Pages)</span>
+             <span><strong>Backend:</strong> Not connected — add your Render/Railway/local URL in <button type="button" class="footer-link" data-nav="about" style="color:var(--accent);font-weight:600;">About → Server Connection</button></span>`
+          : `<span><strong>Engine Status:</strong> yt-dlp ${esc(eng.yt_dlp_version || "ready")}</span>
+             <span><strong>ffmpeg:</strong> ${eng.ffmpeg_available ? "Available (Merge, MP3, Trim, Compress, GIF)" : "Missing (Direct MP4 only)"}</span>
+             <span><strong>Cookies Mode:</strong> ${eng.cookies_configured ? "Configured locally" : "Public links (Default)"}</span>`
+      }
     </div>
   `;
 }
@@ -1622,7 +1644,7 @@ function renderAboutView() {
   container.innerHTML = `
     <div class="about-stack">
       <section class="surface about-hero">
-        <img class="about-icon" src="/assets/icon-512.png" alt="ClipVault app icon" width="82" height="82" onerror="this.onerror=null;this.src='/assets/icon-192.png';" />
+        <img class="about-icon" src="./assets/icon-512.png" alt="ClipVault app icon" width="82" height="82" onerror="this.onerror=null;this.src='./assets/icon-192.png';" />
         <h1>${esc(state.meta.name)}</h1>
         <span class="version-tag">Version ${esc(state.meta.version)}</span>
         <p class="about-tagline">${esc(state.meta.tagline)}</p>
@@ -1717,6 +1739,21 @@ function renderAboutView() {
               </div>`
             : ""
         }
+      </section>
+
+      <section class="surface credit-group" aria-label="Backend server connection">
+        <div class="group-title">Server Connection</div>
+        <div class="list-row" style="flex-direction:column;align-items:stretch;gap:10px;">
+          <div>
+            <div class="row-title">${getApiBase() ? `Connected: ${esc(getApiBase())}` : isStaticHost() ? "Static Hosting (UI Only)" : "Built-in Local Backend"}</div>
+            <div class="row-sub">Paste your live Render, Railway, Docker, or local ClipVault server URL to run <code>yt-dlp</code> &amp; <code>ffmpeg</code> downloads from here.</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="apiBaseInput" class="text-input" type="url" placeholder="https://clipvault.onrender.com" value="${esc(getApiBase())}" style="flex:1;min-width:200px;" />
+            <button type="button" class="btn btn-primary btn-sm" id="saveApiBaseBtn">Save &amp; Test</button>
+            ${getApiBase() ? `<button type="button" class="btn btn-secondary btn-sm" id="resetApiBaseBtn">Reset</button>` : ""}
+          </div>
+        </div>
       </section>
 
       <section class="surface credit-group" aria-label="App preferences">
@@ -1832,6 +1869,30 @@ function renderAboutView() {
   document.querySelectorAll("[data-copy-credit]").forEach((btn) =>
     btn.addEventListener("click", () => copyText(btn.dataset.copyCredit, btn.dataset.copyLabel || "Copied"))
   );
+  document.getElementById("saveApiBaseBtn")?.addEventListener("click", async () => {
+    const val = (document.getElementById("apiBaseInput")?.value || "").trim();
+    if (!val) {
+      showToast("Enter your backend URL first");
+      return;
+    }
+    try {
+      showToast("Testing server…");
+      await testBackendConnection(val);
+      setApiBase(val);
+      const meta = await fetchMeta();
+      state.meta = meta;
+      applyFooterMeta();
+      showToast("Connected to ClipVault backend!");
+      renderAboutView();
+    } catch (err) {
+      showToast(err.message || "Could not connect to server");
+    }
+  });
+  document.getElementById("resetApiBaseBtn")?.addEventListener("click", () => {
+    setApiBase("");
+    showToast("Backend URL reset");
+    renderAboutView();
+  });
   document.querySelectorAll("[data-theme-pref]").forEach((btn) =>
     btn.addEventListener("click", () => {
       const pref = btn.dataset.themePref;
@@ -1918,10 +1979,29 @@ function closeDonateModal() {
 let qrRequestSeq = 0;
 let qrDebounceTimer = null;
 
+function staticPresetQrPath(amount) {
+  const presets = [20, 50, 100, 250, 500];
+  if (amount != null && presets.includes(Number(amount))) {
+    return `./assets/qr/qr-${Number(amount)}.png`;
+  }
+  return "./assets/qr/qr-any.png";
+}
+
 async function loadDonateQrLive(amount, note) {
   const reqId = ++qrRequestSeq;
   const img = document.getElementById("donateQrImg");
   const placeholder = document.getElementById("donateQrPlaceholder");
+  const fallbackSrc = staticPresetQrPath(amount);
+  const showFallback = () => {
+    if (!img) return;
+    img.src = fallbackSrc;
+    img.classList.remove("hidden");
+    if (placeholder) placeholder.classList.add("hidden");
+  };
+  if (isStaticHostNoBackend()) {
+    showFallback();
+    return;
+  }
   try {
     const res = await fetchDonateQr(amount, note);
     if (reqId !== qrRequestSeq) return;
@@ -1929,14 +2009,12 @@ async function loadDonateQrLive(amount, note) {
       img.src = res.image;
       img.classList.remove("hidden");
       if (placeholder) placeholder.classList.add("hidden");
+    } else {
+      showFallback();
     }
   } catch {
     if (reqId !== qrRequestSeq) return;
-    if (img) img.classList.add("hidden");
-    if (placeholder) {
-      placeholder.textContent = "QR preview unavailable. Use the UPI button or copy the ID below.";
-      placeholder.classList.remove("hidden");
-    }
+    showFallback();
   }
 }
 
@@ -2139,7 +2217,7 @@ function initGlobalListeners() {
   });
 
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 }
 
