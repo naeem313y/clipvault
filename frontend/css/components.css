@@ -1625,6 +1625,12 @@
   }
 }
 
+@media (max-width: 780px), (hover: none) {
+  .shortcut-hint {
+    display: none;
+  }
+}
+
 /* Donate / Support Modal Sheet */
 .modal-backdrop {
   position: fixed;

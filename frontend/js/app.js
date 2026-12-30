@@ -287,7 +287,7 @@ function renderDownloadView() {
           <span class="command-detected" id="commandDetectedText">
             ${detected ? `Detected: ${esc(detected.name)}` : "Smart Paste extracts the link even from full captions"}
           </span>
-          <span>Shortcut <span class="kbd">⌘K</span> · Multiple links? <button type="button" class="footer-link" data-nav="batch" style="color:var(--accent);font-weight:560;">Open Batch</button></span>
+          <span><span class="shortcut-hint">Shortcut <span class="kbd">⌘K</span> · </span>Multiple links? <button type="button" class="footer-link" data-nav="batch" style="color:var(--accent);font-weight:560;">Open Batch</button></span>
         </div>
       </form>
 

@@ -111,20 +111,16 @@ def friendly_yt_dlp_error(exc: Exception, platform_name: str = "this site") -> s
     msg = str(exc)
     low = msg.lower()
     if "private" in low:
-        return f"This {platform_name} item is private. Only public links can be saved without login."
-    if platform_name == "YouTube" and any(k in low for k in ["403", "forbidden", "po token", "po_token", "sabr"]):
+        return f"This {platform_name} item is private. Only public links can be saved."
+    if platform_name == "YouTube" and any(k in low for k in ["403", "forbidden", "po token", "po_token", "sabr", "login required", "sign in to confirm", "cookies"]):
         return (
-            "YouTube blocked direct media download from this cloud server IP (HTTP 403 / PO Token required). "
-            "Try running ClipVault locally on your own PC/network with ./start.sh, or pass your own browser cookies via CLIPVAULT_COOKIES_FILE."
+            "YouTube temporarily restricted automated downloads for this video on our cloud server. "
+            "Try another link, or check back shortly — Instagram, Facebook, X, Reddit, and other public platforms continue to work normally."
         )
     if any(k in low for k in ["403", "forbidden"]):
-        return f"{platform_name} denied access to the media stream (HTTP 403). Try another quality or retry shortly."
+        return f"{platform_name} temporarily denied access to this link. Please make sure it is public and try again shortly."
     if any(k in low for k in ["login required", "sign in to confirm", "cookies", "requested content is not available"]):
-        return (
-            f"{platform_name} asked for sign-in or blocked automated access for this link. "
-            "Public reels/videos usually work; for login-gated or rate-limited links on a self-hosted server, "
-            "set CLIPVAULT_COOKIES_FILE to your own cookies.txt."
-        )
+        return f"{platform_name} requires sign-in for this item. Only public posts and reels can be saved here."
     if "unsupported url" in low:
         return "This link format is not supported yet. Try pasting a direct reel, post, video, or clip URL."
     if "video unavailable" in low or "has been removed" in low or "404" in low or "not found" in low:
@@ -147,7 +143,6 @@ def _base_ydl_opts() -> dict[str, Any]:
         "no_warnings": True,
         "no_color": True,
         "socket_timeout": REQUEST_TIMEOUT_SECONDS,
-        "http_headers": COMMON_HEADERS,
         "retries": 2,
         "extractor_retries": 2,
         "fragment_retries": 2,
