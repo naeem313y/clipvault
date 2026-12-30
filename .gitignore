@@ -23,3 +23,8 @@ clipvault_jobs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local Cloud Run packaging
+vendor/
+.firebaserc
+

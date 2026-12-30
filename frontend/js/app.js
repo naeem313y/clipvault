@@ -1742,18 +1742,17 @@ function renderAboutView() {
       </section>
 
       <section class="surface credit-group" aria-label="Backend server connection">
-        <div class="group-title">Server Connection</div>
-        <div class="list-row" style="flex-direction:column;align-items:stretch;gap:10px;">
-          <div>
-            <div class="row-title">${getApiBase() ? `Connected: ${esc(getApiBase())}` : isStaticHost() ? "Static Hosting (UI Only)" : "Built-in Local Backend"}</div>
-            <div class="row-sub">Paste your live Render, Railway, Docker, or local ClipVault server URL to run <code>yt-dlp</code> &amp; <code>ffmpeg</code> downloads from here.</div>
+        <details class="legal-item">
+          <summary>Server Status · Connected</summary>
+          <div class="legal-body" style="display:flex;flex-direction:column;gap:10px;">
+            <div>Using live Cloud Run backend (<code>${esc(getApiBase() || window.location.origin)}</code>). Optional override for a custom self-hosted server:</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <input id="apiBaseInput" class="text-input" type="url" placeholder="https://your-custom-server.example.com" value="${esc(getApiBase())}" style="flex:1;min-width:200px;" />
+              <button type="button" class="btn btn-primary btn-sm" id="saveApiBaseBtn">Save &amp; Test</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="resetApiBaseBtn">Use Default</button>
+            </div>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <input id="apiBaseInput" class="text-input" type="url" placeholder="https://clipvault.onrender.com" value="${esc(getApiBase())}" style="flex:1;min-width:200px;" />
-            <button type="button" class="btn btn-primary btn-sm" id="saveApiBaseBtn">Save &amp; Test</button>
-            ${getApiBase() ? `<button type="button" class="btn btn-secondary btn-sm" id="resetApiBaseBtn">Reset</button>` : ""}
-          </div>
-        </div>
+        </details>
       </section>
 
       <section class="surface credit-group" aria-label="App preferences">

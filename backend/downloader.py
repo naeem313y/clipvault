@@ -46,17 +46,29 @@ class JobCancelledError(RuntimeError):
     """Raised when a user cancels an active download job."""
 
 
+def _ffmpeg_bin() -> str | None:
+    system_ff = shutil.which("ffmpeg")
+    if system_ff:
+        return system_ff
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
 def has_ffmpeg() -> bool:
-    return shutil.which("ffmpeg") is not None
+    return _ffmpeg_bin() is not None
 
 
 def get_engine_info() -> dict[str, Any]:
-    ffmpeg_ok = has_ffmpeg()
+    ff_bin = _ffmpeg_bin()
+    ffmpeg_ok = ff_bin is not None
     ffmpeg_ver = None
-    if ffmpeg_ok:
+    if ffmpeg_ok and ff_bin:
         try:
             proc = subprocess.run(
-                ["ffmpeg", "-version"],
+                [ff_bin, "-version"],
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -145,6 +157,9 @@ def _base_ydl_opts() -> dict[str, Any]:
     if node_path:
         opts["js_runtimes"] = {"node": {"path": node_path}}
         opts["remote_components"] = ["ejs:github"]
+    ff_bin = _ffmpeg_bin()
+    if ff_bin:
+        opts["ffmpeg_location"] = ff_bin
     if COOKIES_FILE and Path(COOKIES_FILE).is_file():
         opts["cookiefile"] = COOKIES_FILE
     return opts
@@ -538,8 +553,11 @@ def _video_format_selector(quality: str) -> str:
 
 def _run_ffmpeg(args: list[str], check_cancel: Callable[[], None]) -> None:
     check_cancel()
+    ff_bin = _ffmpeg_bin()
+    if not ff_bin:
+        raise RuntimeError("ffmpeg binary is not available on this server.")
     proc = subprocess.Popen(
-        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *args],
+        [ff_bin, "-y", "-hide_banner", "-loglevel", "error", *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

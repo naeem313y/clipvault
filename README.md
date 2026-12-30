@@ -2,7 +2,8 @@
 
 **ClipVault** is a clean, Apple-style minimalist multi-platform media downloader web app & installable **PWA**, powered by a real **FastAPI + yt-dlp + ffmpeg** backend.
 
-- **Live UI (GitHub Pages)**: [naeem313y.github.io/clipvault](https://naeem313y.github.io/clipvault/) *(connect a live backend URL in **About → Server Connection** for downloads)*
+- **Live App (Full Backend + UI on Cloud Run)**: [clipvault-605887427142.asia-east1.run.app](https://clipvault-605887427142.asia-east1.run.app)
+- **Live UI (GitHub Pages, auto-connected to Cloud Run)**: [naeem313y.github.io/clipvault](https://naeem313y.github.io/clipvault/)
 - **Made by**: **Naeem Akhtar** · Instagram: [@shy.is.character](https://instagram.com/shy.is.character) · Contact: [toolocean.site@gmail.com](mailto:toolocean.site@gmail.com)
 
 ## Features

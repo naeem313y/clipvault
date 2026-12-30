@@ -1,14 +1,16 @@
 // ClipVault API Client with configurable backend URL, resilient JSON polling, and chunked downloads
 
 const API_BASE_KEY = "clipvault_api_base";
+const DEFAULT_CLOUD_API_BASE = "https://clipvault-605887427142.asia-east1.run.app";
 
 export function getApiBase() {
   try {
-    const saved = (localStorage.getItem(API_BASE_KEY) || "").trim();
-    return saved.replace(/\/+$/, "");
+    const saved = (localStorage.getItem(API_BASE_KEY) || "").trim().replace(/\/+$/, "");
+    if (saved) return saved;
   } catch {
-    return "";
+    // Ignore storage errors
   }
+  return isStaticHost() ? DEFAULT_CLOUD_API_BASE : "";
 }
 
 export function setApiBase(url) {
