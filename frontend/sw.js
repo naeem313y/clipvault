@@ -1,4 +1,4 @@
-const CACHE_NAME = "clipvault-shell-v11";
+const CACHE_NAME = "clipvault-shell-v12";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -15,6 +15,7 @@ const SHELL_ASSETS = [
   "./assets/icon-192.png",
   "./assets/icon-512.png",
   "./assets/favicon.png",
+  "./assets/creator.jpg",
   "./assets/qr/qr-any.png",
 ];
 

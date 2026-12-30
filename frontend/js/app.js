@@ -1697,7 +1697,9 @@ function renderAboutView() {
 
         <div class="list-row">
           <div class="row-label-wrap">
-            <div class="row-icon">${icons.user}</div>
+            <div class="row-icon row-avatar" id="creatorAvatarWrap">
+              <img class="creator-avatar" id="creatorAvatarImg" src="./assets/creator.jpg" alt="${esc(c.developer)}" width="36" height="36" />
+            </div>
             <div>
               <div class="row-title">Made by ${esc(c.developer)}</div>
               <div class="row-sub">${esc(c.role)} · ${esc(c.origin_badge)}</div>
@@ -1912,6 +1914,14 @@ function renderAboutView() {
     if (img && !img.dataset.fallbackApplied) {
       img.dataset.fallbackApplied = "1";
       img.src = "./assets/icon-192.png";
+    }
+  });
+
+  document.getElementById("creatorAvatarImg")?.addEventListener("error", () => {
+    const wrap = document.getElementById("creatorAvatarWrap");
+    if (wrap) {
+      wrap.classList.remove("row-avatar");
+      wrap.innerHTML = icons.user;
     }
   });
 
