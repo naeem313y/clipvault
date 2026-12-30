@@ -1,4 +1,4 @@
-const CACHE_NAME = "clipvault-shell-v8";
+const CACHE_NAME = "clipvault-shell-v11";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -6,6 +6,7 @@ const SHELL_ASSETS = [
   "./css/tokens.css",
   "./css/base.css",
   "./css/components.css",
+  "./js/theme-init.js",
   "./js/icons.js",
   "./js/storage.js",
   "./js/api.js",

@@ -8,7 +8,7 @@
       name="description"
       content="Save public reels, videos, Shorts, audio, GIFs, captions, and cover thumbnails from Instagram, YouTube, Facebook, X, Snapchat, TikTok, Pinterest, Reddit, and more with ClipVault."
     />
-    <meta name="theme-color" content="#F5F5F7" id="metaThemeColor" />
+    <meta name="theme-color" content="#EAF1FB" id="metaThemeColor" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="ClipVault" />
@@ -24,23 +24,14 @@
     <link rel="stylesheet" href="./css/tokens.css" />
     <link rel="stylesheet" href="./css/base.css" />
     <link rel="stylesheet" href="./css/components.css" />
-    <script>
-      (function () {
-        try {
-          var saved = localStorage.getItem("clipvault_theme") || "system";
-          var dark =
-            saved === "dark" ||
-            (saved === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-          if (dark) {
-            document.documentElement.setAttribute("data-theme", "dark");
-            var m = document.getElementById("metaThemeColor");
-            if (m) m.setAttribute("content", "#0A0A0C");
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <script src="./js/theme-init.js"></script>
   </head>
   <body>
+    <div class="ambient-bg" aria-hidden="true">
+      <span class="ambient-orb orb-1"></span>
+      <span class="ambient-orb orb-2"></span>
+      <span class="ambient-orb orb-3"></span>
+    </div>
     <header class="app-header" role="banner">
       <div class="header-inner">
         <button class="brand" type="button" data-nav="download" id="brandHomeBtn" aria-label="ClipVault Home">

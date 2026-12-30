@@ -9,7 +9,11 @@ from typing import Any
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
 DOWNLOAD_DIR = Path(os.environ.get("CLIPVAULT_DOWNLOAD_DIR", "/tmp/clipvault_jobs"))
-DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+try:
+    os.chmod(DOWNLOAD_DIR, 0o700)
+except OSError:
+    pass
 
 # Optional cookies.txt path for user-supplied local authentication (e.g. IG rate limits).
 COOKIES_FILE = os.environ.get("CLIPVAULT_COOKIES_FILE", "").strip() or None
@@ -72,11 +76,27 @@ CREDITS: dict[str, Any] = {
     },
 }
 
-# Operational limits
+# Operational & security limits
 MAX_BATCH_URLS = 20
 MAX_MULTI_ITEMS = 20
 JOB_TTL_SECONDS = 30 * 60  # Auto-cleanup downloaded files after 30 minutes
 MAX_THUMB_BYTES = 10 * 1024 * 1024  # 10 MB thumbnail proxy cap
+MAX_DOWNLOAD_BYTES = int(os.environ.get("CLIPVAULT_MAX_DOWNLOAD_BYTES", str(500 * 1024 * 1024)))
+MAX_MEDIA_DURATION_SECONDS = int(os.environ.get("CLIPVAULT_MAX_DURATION_SECONDS", str(60 * 60)))
+MAX_BATCH_ZIP_BYTES = int(os.environ.get("CLIPVAULT_MAX_BATCH_ZIP_BYTES", str(500 * 1024 * 1024)))
 MAX_GIF_DURATION_SECONDS = 30
 REQUEST_TIMEOUT_SECONDS = 30
+FFMPEG_TIMEOUT_SECONDS = int(os.environ.get("CLIPVAULT_FFMPEG_TIMEOUT_SECONDS", "180"))
+DNS_TIMEOUT_SECONDS = 4.0
+MAX_REDIRECTS = 5
 MAX_CONCURRENT_JOBS = 4
+MAX_ACTIVE_JOBS = int(os.environ.get("CLIPVAULT_MAX_ACTIVE_JOBS", "200"))
+MAX_JOBS_PER_IP = int(os.environ.get("CLIPVAULT_MAX_JOBS_PER_IP", "25"))
+MAX_CONCURRENT_THUMB_FETCHES = int(os.environ.get("CLIPVAULT_MAX_CONCURRENT_THUMBS", "8"))
+MAX_CONCURRENT_CHUNK_READS = int(os.environ.get("CLIPVAULT_MAX_CONCURRENT_CHUNKS", "12"))
+CLEANUP_INTERVAL_SECONDS = 60
+ALLOWED_IMAGE_CONTENT_TYPES = frozenset(
+    {"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"}
+)
+ENABLE_API_DOCS = os.environ.get("CLIPVAULT_ENABLE_DOCS", "").strip().lower() in {"1", "true", "yes"}
+ENABLE_REMOTE_YTDLP_JS = os.environ.get("CLIPVAULT_ENABLE_REMOTE_JS", "").strip().lower() in {"1", "true", "yes"}

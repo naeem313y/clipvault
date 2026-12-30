@@ -52,14 +52,33 @@ function hydrateJob(job) {
   return job;
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 45000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error("Request timed out. Please try again.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function requestJson(path, options = {}) {
   if (isStaticHostNoBackend()) {
     throw new Error("Connect a ClipVault backend URL in About → Server Connection to enable downloads.");
   }
-  const resp = await fetch(apiUrl(path), {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
-  });
+  const resp = await fetchWithTimeout(
+    apiUrl(path),
+    {
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options,
+    },
+    45000
+  );
   let data = null;
   try {
     data = await resp.json();
@@ -84,7 +103,7 @@ export async function testBackendConnection(candidateUrl) {
   if (!/^https?:\/\//i.test(base)) {
     throw new Error("Enter a valid http:// or https:// server URL.");
   }
-  const resp = await fetch(`${base}/api/health`, { cache: "no-store" });
+  const resp = await fetchWithTimeout(`${base}/api/health`, { cache: "no-store" }, 15000);
   if (!resp.ok) throw new Error(`Server returned HTTP ${resp.status}`);
   const data = await resp.json();
   if (!data || data.status !== "ok") throw new Error("URL did not return a valid ClipVault health response.");
@@ -195,11 +214,14 @@ export async function downloadInChunks(chunkBaseUrl, { mime, filename, onProgres
   let totalSize = 0;
   let resolvedName = filename || "clipvault_download";
 
+  let completed = false;
   for (let i = 0; i < MAX_CHUNKS; i += 1) {
     const sep = resolvedBase.includes("?") ? "&" : "?";
-    const resp = await fetch(`${resolvedBase}${sep}offset=${offset}&length=${CHUNK_SIZE}`, {
-      cache: "no-store",
-    });
+    const resp = await fetchWithTimeout(
+      `${resolvedBase}${sep}offset=${offset}&length=${CHUNK_SIZE}`,
+      { cache: "no-store" },
+      60000
+    );
     if (!resp.ok) {
       throw new Error(`Chunk download failed (${resp.status})`);
     }
@@ -214,7 +236,10 @@ export async function downloadInChunks(chunkBaseUrl, { mime, filename, onProgres
       }
     }
     const buf = await resp.arrayBuffer();
-    if (buf.byteLength === 0) break;
+    if (buf.byteLength === 0) {
+      completed = true;
+      break;
+    }
     parts.push(buf);
     const nextOffset = Number(resp.headers.get("X-Next-Offset") || String(offset + buf.byteLength));
     offset = nextOffset;
@@ -222,7 +247,14 @@ export async function downloadInChunks(chunkBaseUrl, { mime, filename, onProgres
       onProgress(Math.min(100, Math.round((offset / totalSize) * 100)));
     }
     const hasMore = resp.headers.get("X-Has-More") === "true";
-    if (!hasMore || (totalSize > 0 && offset >= totalSize)) break;
+    if (!hasMore || (totalSize > 0 && offset >= totalSize)) {
+      completed = true;
+      break;
+    }
+  }
+
+  if (!completed) {
+    throw new Error("File exceeds the browser chunk-save limit (~500 MB). Try a lower resolution or direct link.");
   }
 
   const blob = new Blob(parts, { type: mime || "application/octet-stream" });

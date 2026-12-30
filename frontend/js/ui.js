@@ -159,7 +159,7 @@ export function applyTheme(themePref) {
     (themePref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
   const meta = document.getElementById("metaThemeColor");
-  if (meta) meta.setAttribute("content", isDark ? "#0A0A0C" : "#F5F5F7");
+  if (meta) meta.setAttribute("content", isDark ? "#090E1A" : "#EAF1FB");
   return isDark;
 }
 

@@ -148,11 +148,37 @@ export function exportLibraryJson() {
   );
 }
 
+function _sanitizeImportedItem(x, includeFormat = false) {
+  if (!x || typeof x !== "object" || typeof x.url !== "string") return null;
+  const trimmedUrl = x.url.trim();
+  if (!/^https?:\/\//i.test(trimmedUrl) || trimmedUrl.length > 2048) return null;
+  const rawThumb = typeof x.thumbnail === "string" ? x.thumbnail.trim() : "";
+  const safeThumb = /^https?:\/\//i.test(rawThumb) && rawThumb.length <= 2048 ? rawThumb : "";
+  const base = {
+    id: typeof x.id === "string" ? x.id.slice(0, 64) : `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    url: trimmedUrl,
+    title: typeof x.title === "string" ? x.title.slice(0, 200) : "Saved media",
+    uploader: typeof x.uploader === "string" ? x.uploader.slice(0, 120) : "",
+    platform: typeof x.platform === "string" ? x.platform.slice(0, 32) : "web",
+    platform_name: typeof x.platform_name === "string" ? x.platform_name.slice(0, 48) : "Web",
+    thumbnail: safeThumb,
+    description: typeof x.description === "string" ? x.description.slice(0, 600) : "",
+    mode: typeof x.mode === "string" ? x.mode.slice(0, 24) : "video",
+    savedAt: typeof x.savedAt === "string" ? x.savedAt.slice(0, 40) : new Date().toISOString(),
+  };
+  if (includeFormat) {
+    base.formatLabel = typeof x.formatLabel === "string" ? x.formatLabel.slice(0, 64) : "MP4";
+    base.fileSize = typeof x.fileSize === "number" && Number.isFinite(x.fileSize) && x.fileSize >= 0 ? x.fileSize : null;
+  }
+  return base;
+}
+
 export function importLibraryJson(rawText) {
   const parsed = JSON.parse(rawText);
   if (!parsed || typeof parsed !== "object") throw new Error("Invalid backup file.");
   if (Array.isArray(parsed.history)) {
-    const merged = [...parsed.history, ...getHistory()];
+    const cleanImported = parsed.history.map((x) => _sanitizeImportedItem(x, true)).filter(Boolean);
+    const merged = [...cleanImported, ...getHistory()];
     const seen = new Set();
     const unique = merged.filter((x) => {
       if (!x || !x.url) return false;
@@ -164,7 +190,8 @@ export function importLibraryJson(rawText) {
     writeJson(HISTORY_KEY, unique.slice(0, 150));
   }
   if (Array.isArray(parsed.favorites)) {
-    const merged = [...parsed.favorites, ...getFavorites()];
+    const cleanImported = parsed.favorites.map((x) => _sanitizeImportedItem(x, false)).filter(Boolean);
+    const merged = [...cleanImported, ...getFavorites()];
     const seen = new Set();
     const unique = merged.filter((x) => {
       if (!x || !x.url || seen.has(x.url)) return false;

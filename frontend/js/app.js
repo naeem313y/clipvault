@@ -50,6 +50,9 @@ import {
   triggerFileDownload,
 } from "./ui.js";
 
+const SAFE_UPI_RE = /^[\w.\-]{2,64}@[\w.\-]{2,32}$/;
+const SAFE_EMAIL_RE = /^[^\s@<>:,"'\\]+@[^\s@<>:,"'\\]+\.[^\s@<>:,"'\\]+$/;
+
 const DEFAULT_META = {
   name: "ClipVault",
   tagline: "Clean, fast media saving across every social platform.",
@@ -79,7 +82,7 @@ const DEFAULT_META = {
       url: "",
     },
   },
-  engine: { yt_dlp_version: "loading", ffmpeg_available: true, cookies_configured: false },
+  engine: { yt_dlp_available: true, ffmpeg_available: true },
   limits: { max_batch_urls: 20 },
   platforms: [
     { id: "instagram", name: "Instagram", types: ["Reels", "Posts", "Carousels", "Audio", "Stories*", "Profile Pic*"], example: "https://www.instagram.com/reel/...", note: "Public reels & posts work directly. Stories may require cookies when self-hosting." },
@@ -200,8 +203,14 @@ function applyFooterMeta() {
     }
   }
   const emailEl = document.getElementById("footerEmail");
-  if (emailEl && c.email) {
-    emailEl.href = `mailto:${c.email}`;
+  if (emailEl) {
+    const cleanEmail = String(c.email || "").trim();
+    if (cleanEmail && SAFE_EMAIL_RE.test(cleanEmail)) {
+      emailEl.href = `mailto:${encodeURIComponent(cleanEmail).replace(/%40/g, "@")}`;
+      emailEl.classList.remove("hidden");
+    } else {
+      emailEl.classList.add("hidden");
+    }
   }
 }
 
@@ -265,7 +274,7 @@ function renderDownloadView() {
             class="command-input"
             type="text"
             inputmode="url"
-            placeholder="Paste an Instagram, YouTube, Facebook, X, or Snapchat link…"
+            placeholder="Paste link from any app..."
             value="${esc(state.urlInput)}"
           />
           <div class="command-actions">
@@ -940,7 +949,7 @@ function bindDownloadEvents() {
 
   document.getElementById("cancelJobBtn")?.addEventListener("click", async () => {
     if (state.activeJob?.id) {
-      await cancelJob(state.activeJob.id).catch(() => {});
+      await cancelJob(state.activeJob.id).catch((err) => showToast(err.message || "Could not cancel job"));
     }
   });
   document.getElementById("saveJobFileBtn")?.addEventListener("click", (e) => {
@@ -1121,7 +1130,9 @@ async function startSingleJob(overrides, formatLabel) {
         const drawer = document.getElementById("progressDrawer");
         if (drawer) drawer.outerHTML = renderProgressDrawer(updated);
         else renderDownloadView();
-        document.getElementById("cancelJobBtn")?.addEventListener("click", () => cancelJob(updated.id).catch(() => {}));
+        document.getElementById("cancelJobBtn")?.addEventListener("click", () =>
+          cancelJob(updated.id).catch((err) => showToast(err.message || "Could not cancel job"))
+        );
         document.getElementById("saveJobFileBtn")?.addEventListener("click", (e) => saveJobFile(updated, e.currentTarget));
         document.getElementById("resetAfterDoneBtn")?.addEventListener("click", () => resetDownloader());
 
@@ -1182,41 +1193,45 @@ function renderBatchView() {
         ${renderBatchDetectedHtml(detected)}
       </div>
 
-      <div class="field-row">
-        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+      <div class="batch-controls">
+        <div class="batch-controls-top">
           <div class="mini-seg">
             <button type="button" class="${state.batchMode === "video" ? "active" : ""}" data-batch-mode="video">Video MP4</button>
             <button type="button" class="${state.batchMode === "audio" ? "active" : ""}" data-batch-mode="audio">Audio MP3</button>
           </div>
-          ${
-            state.batchMode === "video"
-              ? `<select id="batchQualitySel" class="select-input" style="width:auto;">
+          <div class="batch-actions">
+            <button type="button" class="btn btn-secondary ${state.batchText.trim() ? "" : "hidden"}" id="clearBatchBtn">Clear</button>
+            <button type="button" class="btn btn-primary" id="startBatchBtn" ${detected.length === 0 || state.batchSubmitting ? "disabled" : ""}>
+              ${state.batchSubmitting ? `<span class="spinner"></span>` : icons.download}
+              <span>Start Queue${detected.length ? ` (${detected.length})` : ""}</span>
+            </button>
+          </div>
+        </div>
+
+        ${
+          state.batchMode === "video"
+            ? `<div class="batch-select-grid">
+                <select id="batchQualitySel" class="select-input" aria-label="Batch video quality">
                   <option value="best" ${state.batchQuality === "best" ? "selected" : ""}>Best Quality</option>
                   <option value="1080" ${state.batchQuality === "1080" ? "selected" : ""}>1080p Full HD</option>
                   <option value="720" ${state.batchQuality === "720" ? "selected" : ""}>720p HD</option>
                   <option value="480" ${state.batchQuality === "480" ? "selected" : ""}>480p SD</option>
                 </select>
-                <select id="batchCompressSel" class="select-input" style="width:auto;">
+                <select id="batchCompressSel" class="select-input" aria-label="Batch file size">
                   <option value="none" ${state.batchCompress === "none" ? "selected" : ""}>Original Size</option>
                   <option value="balanced" ${state.batchCompress === "balanced" ? "selected" : ""}>Balanced</option>
                   <option value="small" ${state.batchCompress === "small" ? "selected" : ""}>Compact (720p)</option>
-                </select>`
-              : `<select id="batchAudioSel" class="select-input" style="width:auto;">
+                </select>
+              </div>`
+            : `<div class="batch-select-single">
+                <select id="batchAudioSel" class="select-input" aria-label="Batch audio format">
                   <option value="mp3_320" ${state.batchAudio === "mp3_320" ? "selected" : ""}>MP3 · 320 kbps</option>
                   <option value="mp3_192" ${state.batchAudio === "mp3_192" ? "selected" : ""}>MP3 · 192 kbps</option>
                   <option value="mp3_128" ${state.batchAudio === "mp3_128" ? "selected" : ""}>MP3 · 128 kbps</option>
                   <option value="m4a" ${state.batchAudio === "m4a" ? "selected" : ""}>M4A Original</option>
-                </select>`
-          }
-        </div>
-
-        <div style="display:flex;gap:8px;">
-          <button type="button" class="btn btn-secondary ${state.batchText.trim() ? "" : "hidden"}" id="clearBatchBtn">Clear</button>
-          <button type="button" class="btn btn-primary" id="startBatchBtn" ${detected.length === 0 || state.batchSubmitting ? "disabled" : ""}>
-            ${state.batchSubmitting ? `<span class="spinner"></span>` : icons.download}
-            <span>Start Queue${detected.length ? ` (${detected.length})` : ""}</span>
-          </button>
-        </div>
+                </select>
+              </div>`
+        }
       </div>
 
       ${state.batchError ? `<div class="inline-alert error" style="margin:0;">${icons.alert}<div class="inline-alert-body">${esc(state.batchError)}</div></div>` : ""}
@@ -1294,7 +1309,9 @@ function renderBatchView() {
   });
   document.getElementById("startBatchBtn")?.addEventListener("click", startBatchHandler);
   document.querySelectorAll("[data-batch-cancel]").forEach((btn) => {
-    btn.addEventListener("click", () => cancelJob(btn.dataset.batchCancel).catch(() => {}));
+    btn.addEventListener("click", () =>
+      cancelJob(btn.dataset.batchCancel).catch((err) => showToast(err.message || "Could not cancel job"))
+    );
   });
   document.querySelectorAll("[data-batch-save]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1350,15 +1367,22 @@ async function startBatchHandler() {
     });
     state.batchId = res.batch_id;
     state.batchJobs = res.jobs || [];
-    if (state.batchTimer) clearInterval(state.batchTimer);
-    state.batchTimer = setInterval(async () => {
-      if (!state.batchId) return;
+    if (state.batchTimer) {
+      clearTimeout(state.batchTimer);
+      state.batchTimer = null;
+    }
+    const activeBatchId = state.batchId;
+    let consecutiveErrors = 0;
+
+    const pollBatch = async () => {
+      if (state.batchId !== activeBatchId) return;
       try {
-        const poll = await getBatchStatus(state.batchId);
+        const poll = await getBatchStatus(activeBatchId);
+        consecutiveErrors = 0;
+        if (state.batchId !== activeBatchId) return;
         state.batchJobs = poll.jobs || [];
         const allDone = state.batchJobs.every((j) => ["completed", "failed", "cancelled"].includes(j.status));
         if (allDone) {
-          clearInterval(state.batchTimer);
           state.batchTimer = null;
           state.batchJobs
             .filter((j) => j.status === "completed")
@@ -1376,13 +1400,26 @@ async function startBatchHandler() {
             );
           updateLibraryBadge();
           showToast("Batch queue finished");
+          if (state.view === "batch") renderBatchView();
+          return;
         }
         if (state.view === "batch") renderBatchView();
-      } catch {
-        clearInterval(state.batchTimer);
-        state.batchTimer = null;
+        state.batchTimer = setTimeout(pollBatch, 1000);
+      } catch (err) {
+        consecutiveErrors += 1;
+        if (state.batchId !== activeBatchId) return;
+        if (consecutiveErrors >= 5) {
+          state.batchTimer = null;
+          state.batchError = err.message || "Lost connection while tracking batch progress.";
+          showToast(state.batchError);
+          if (state.view === "batch") renderBatchView();
+          return;
+        }
+        state.batchTimer = setTimeout(pollBatch, 1500);
       }
-    }, 1000);
+    };
+
+    state.batchTimer = setTimeout(pollBatch, 800);
   } catch (err) {
     state.batchError = err.message || "Batch start failed.";
   } finally {
@@ -1445,21 +1482,26 @@ function renderLibraryView() {
     </div>
 
     <div class="library-toolbar">
-      <div class="studio-tabs">
-        <button type="button" class="studio-tab ${state.libTab === "history" ? "active" : ""}" data-lib-tab="history">History (${getHistory().length})</button>
-        <button type="button" class="studio-tab ${state.libTab === "favorites" ? "active" : ""}" data-lib-tab="favorites">Favorites (${getFavorites().length})</button>
+      <div class="library-toolbar-head">
+        <div class="studio-tabs">
+          <button type="button" class="studio-tab ${state.libTab === "history" ? "active" : ""}" data-lib-tab="history">History (${getHistory().length})</button>
+          <button type="button" class="studio-tab ${state.libTab === "favorites" ? "active" : ""}" data-lib-tab="favorites">Favorites (${getFavorites().length})</button>
+        </div>
+
+        <div class="library-search-row">
+          <div class="library-search-wrap">
+            <input id="libSearchInput" class="text-input" type="search" placeholder="Search saved links…" value="${esc(state.libSearch)}" />
+          </div>
+          <button type="button" class="icon-btn" id="libLayoutToggle" title="Toggle grid/list" aria-label="Toggle grid or list view">${settings.libraryLayout === "grid" ? icons.list : icons.grid}</button>
+          ${source.length && state.libTab === "history" ? `<button type="button" class="btn btn-danger btn-sm" id="clearHistoryBtn">Clear</button>` : ""}
+        </div>
       </div>
 
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;justify-content:flex-end;">
-        <div style="position:relative;min-width:200px;flex:1;max-width:280px;">
-          <input id="libSearchInput" class="text-input" type="search" placeholder="Search saved links…" value="${esc(state.libSearch)}" />
-        </div>
-        <button type="button" class="icon-btn" id="libLayoutToggle" title="Toggle grid/list" aria-label="Toggle grid or list view">${settings.libraryLayout === "grid" ? icons.list : icons.grid}</button>
+      <div class="library-backup-row">
         <button type="button" class="btn btn-secondary btn-sm" id="exportLibBtn">${icons.download}<span>Backup</span></button>
         <button type="button" class="btn btn-secondary btn-sm" id="restoreLibBtn">${icons.upload}<span>Restore</span></button>
-        <input type="file" id="importLibInput" accept="application/json" hidden />
-        ${source.length && state.libTab === "history" ? `<button type="button" class="btn btn-danger btn-sm" id="clearHistoryBtn">Clear</button>` : ""}
       </div>
+      <input type="file" id="importLibInput" accept="application/json" hidden />
     </div>
 
     ${
@@ -1620,9 +1662,9 @@ function renderPlatformsView() {
         isStaticHostNoBackend()
           ? `<span><strong>Hosting:</strong> Static UI (GitHub Pages)</span>
              <span><strong>Backend:</strong> Not connected — add your Render/Railway/local URL in <button type="button" class="footer-link" data-nav="about" style="color:var(--accent);font-weight:600;">About → Server Connection</button></span>`
-          : `<span><strong>Engine Status:</strong> yt-dlp ${esc(eng.yt_dlp_version || "ready")}</span>
+          : `<span><strong>Engine Status:</strong> ${eng.yt_dlp_available === false ? "Unavailable" : "Ready"}</span>
              <span><strong>ffmpeg:</strong> ${eng.ffmpeg_available ? "Available (Merge, MP3, Trim, Compress, GIF)" : "Missing (Direct MP4 only)"}</span>
-             <span><strong>Cookies Mode:</strong> ${eng.cookies_configured ? "Configured locally" : "Public links (Default)"}</span>`
+             <span><strong>Mode:</strong> Public links</span>`
       }
     </div>
   `;
@@ -1644,7 +1686,7 @@ function renderAboutView() {
   container.innerHTML = `
     <div class="about-stack">
       <section class="surface about-hero">
-        <img class="about-icon" src="./assets/icon-512.png" alt="ClipVault app icon" width="82" height="82" onerror="this.onerror=null;this.src='./assets/icon-192.png';" />
+        <img class="about-icon" id="aboutAppIcon" src="./assets/icon-512.png" alt="ClipVault app icon" width="82" height="82" />
         <h1>${esc(state.meta.name)}</h1>
         <span class="version-tag">Version ${esc(state.meta.version)}</span>
         <p class="about-tagline">${esc(state.meta.tagline)}</p>
@@ -1685,7 +1727,7 @@ function renderAboutView() {
           .join("")}
 
         ${
-          c.email
+          c.email && SAFE_EMAIL_RE.test(String(c.email).trim())
             ? `<div class="list-row">
                 <div class="row-label-wrap">
                   <div class="row-icon">${icons.mail}</div>
@@ -1696,7 +1738,7 @@ function renderAboutView() {
                 </div>
                 <div class="row-actions">
                   <button type="button" class="btn btn-ghost btn-sm" data-copy-credit="${esc(c.email)}" data-copy-label="Email copied" aria-label="Copy email address" title="Copy email">${icons.copy}</button>
-                  <a class="btn btn-secondary btn-sm" href="mailto:${esc(c.email)}"><span>Email</span></a>
+                  <a class="btn btn-secondary btn-sm" href="mailto:${esc(encodeURIComponent(String(c.email).trim()).replace(/%40/g, "@"))}"><span>Email</span></a>
                 </div>
               </div>`
             : ""
@@ -1743,7 +1785,7 @@ function renderAboutView() {
 
       <section class="surface credit-group" aria-label="Backend server connection">
         <details class="legal-item">
-          <summary>Server Status · Connected</summary>
+          <summary><span class="live-status-summary"><span class="live-status-dot" aria-hidden="true"></span><span>Server Status • Connected</span></span></summary>
           <div class="legal-body" style="display:flex;flex-direction:column;gap:10px;">
             <div>Using live Cloud Run backend (<code>${esc(getApiBase() || window.location.origin)}</code>). Optional override for a custom self-hosted server:</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -1865,6 +1907,14 @@ function renderAboutView() {
 
   state.openLegal = null;
 
+  document.getElementById("aboutAppIcon")?.addEventListener("error", (e) => {
+    const img = e.currentTarget;
+    if (img && !img.dataset.fallbackApplied) {
+      img.dataset.fallbackApplied = "1";
+      img.src = "./assets/icon-192.png";
+    }
+  });
+
   document.querySelectorAll("[data-copy-credit]").forEach((btn) =>
     btn.addEventListener("click", () => copyText(btn.dataset.copyCredit, btn.dataset.copyLabel || "Copied"))
   );
@@ -1936,9 +1986,11 @@ function getEffectiveDonateAmount() {
 }
 
 function buildUpiLink(upiId, payeeName, amount, note) {
+  const cleanUpi = String(upiId || "").trim();
+  if (!SAFE_UPI_RE.test(cleanUpi)) return "";
   const cleanNote = (note || "Support ClipVault").trim().slice(0, 50);
   const parts = [
-    `pa=${String(upiId).trim()}`,
+    `pa=${encodeURIComponent(cleanUpi).replace(/%40/g, "@")}`,
     `pn=${encodeURIComponent(String(payeeName).trim())}`,
     "cu=INR",
     `tn=${encodeURIComponent(cleanNote)}`,
@@ -1960,7 +2012,7 @@ function buildQrUrl(amount, note) {
 
 function openDonateModal() {
   const donate = state.meta.credits?.donate;
-  if (!donate?.upi_id) return;
+  if (!donate?.upi_id || !SAFE_UPI_RE.test(String(donate.upi_id).trim())) return;
   if (!state.donateNote) state.donateNote = donate.default_note || "Support ClipVault";
   state.donateOpen = true;
   renderDonateModal();
@@ -2022,6 +2074,7 @@ function updateDonateModalLive() {
   if (!donate?.upi_id || !state.donateOpen) return;
   const amt = getEffectiveDonateAmount();
   const upiUri = buildUpiLink(donate.upi_id, donate.payee_name || state.meta.credits.developer, amt, state.donateNote);
+  if (!upiUri) return;
   const payBtn = document.getElementById("donatePayNowBtn");
   if (payBtn) {
     payBtn.href = upiUri;
@@ -2037,7 +2090,7 @@ function updateDonateModalLive() {
 function renderDonateModal() {
   const root = document.getElementById("donateModalRoot");
   const donate = state.meta.credits?.donate;
-  if (!root || !state.donateOpen || !donate?.upi_id) {
+  if (!root || !state.donateOpen || !donate?.upi_id || !SAFE_UPI_RE.test(String(donate.upi_id).trim())) {
     if (root) root.innerHTML = "";
     return;
   }

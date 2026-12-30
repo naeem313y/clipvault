@@ -5,11 +5,29 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from typing import Any
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urljoin, urlparse, urlunparse
+
+from .config import DNS_TIMEOUT_SECONDS
 
 URL_RE = re.compile(r"https?://[^\s<>\"'\]\)]+", re.IGNORECASE)
 TRAILING_PUNCT_RE = re.compile(r"[.,;:!?)]+$")
+SUBTITLE_LANG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$")
+SAFE_ID_RE = re.compile(r"^[0-9a-f]{10,64}$")
+UPI_ID_RE = re.compile(r"^[\w.\-]{2,64}@[\w.\-]{2,32}$")
+FORBIDDEN_HOSTNAMES = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+        "metadata",
+        "metadata.google.internal",
+        "metadata.goog",
+    }
+)
+_DNS_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="clipvault-dns")
 IG_RESERVED_PATHS = {
     "p",
     "reel",
@@ -188,8 +206,12 @@ def extract_urls(text: str, limit: int = 20) -> list[str]:
         cleaned = TRAILING_PUNCT_RE.sub("", match.strip())
         if not cleaned or cleaned in seen:
             continue
-        parsed = urlparse(cleaned)
-        if parsed.scheme.lower() in {"http", "https"} and parsed.hostname:
+        try:
+            parsed = urlparse(cleaned)
+            host = parsed.hostname
+        except ValueError:
+            continue
+        if parsed.scheme.lower() in {"http", "https"} and host:
             normalized = urlunparse(
                 (parsed.scheme.lower(), parsed.netloc, parsed.path, parsed.params, parsed.query, "")
             )
@@ -206,8 +228,11 @@ def _is_forbidden_ip(ip_str: str) -> bool:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return True
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
     return (
-        addr.is_private
+        not addr.is_global
+        or addr.is_private
         or addr.is_loopback
         or addr.is_link_local
         or addr.is_multicast
@@ -216,8 +241,20 @@ def _is_forbidden_ip(ip_str: str) -> bool:
     )
 
 
+def _resolve_host_with_timeout(host: str, port: int, timeout: float = DNS_TIMEOUT_SECONDS) -> list[Any]:
+    future = _DNS_EXECUTOR.submit(socket.getaddrinfo, host, port)
+    try:
+        return future.result(timeout=timeout)
+    except FuturesTimeoutError:
+        raise ValueError("DNS lookup timed out for that host.") from None
+    except socket.gaierror:
+        raise ValueError(f"Could not resolve host: {host}") from None
+    except OSError:
+        raise ValueError(f"Could not resolve host: {host}") from None
+
+
 def validate_public_url(raw_url: str) -> str:
-    """Validate URL format and guard against SSRF to private/local addresses."""
+    """Validate URL format and guard against SSRF to private/local/CGNAT/metadata addresses."""
     if not raw_url or not isinstance(raw_url, str):
         raise ValueError("Please enter a valid link.")
 
@@ -225,42 +262,60 @@ def validate_public_url(raw_url: str) -> str:
     extracted = extract_urls(raw_url, limit=1)
     url = extracted[0] if extracted else raw_url.strip()
 
-    parsed = urlparse(url)
-    if parsed.scheme.lower() not in {"http", "https"}:
+    try:
+        parsed = urlparse(url)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Link contains an invalid URL or port number.") from None
+
+    if scheme not in {"http", "https"}:
         raise ValueError("Only http:// and https:// links are supported.")
     if parsed.username or parsed.password:
         raise ValueError("Links with embedded credentials are not allowed.")
-
-    host = parsed.hostname
     if not host:
         raise ValueError("Link is missing a valid domain name.")
 
-    lower_host = host.lower()
-    if lower_host in {"localhost", "localhost.localdomain"} or lower_host.endswith(".local"):
-        raise ValueError("Local network links are not allowed.")
+    lower_host = host.lower().strip(".")
+    if (
+        lower_host in FORBIDDEN_HOSTNAMES
+        or lower_host.endswith(".local")
+        or lower_host.endswith(".internal")
+        or lower_host.endswith(".localhost")
+    ):
+        raise ValueError("Local or internal network links are not allowed.")
 
     # Direct IP literal check
+    is_ip_literal = False
     try:
         ipaddress.ip_address(lower_host)
+        is_ip_literal = True
+    except ValueError:
+        is_ip_literal = False
+
+    if is_ip_literal:
         if _is_forbidden_ip(lower_host):
             raise ValueError("Private or internal IP addresses are not allowed.")
-    except ValueError as exc:
-        if "not allowed" in str(exc):
-            raise
-        # Hostname — resolve and verify no private IPs
-        try:
-            infos = socket.getaddrinfo(lower_host, parsed.port or (443 if parsed.scheme == "https" else 80))
-        except socket.gaierror:
-            # Let yt-dlp surface clear DNS errors later only if truly unreachable
-            raise ValueError(f"Could not resolve host: {lower_host}") from None
+    else:
+        resolved_port = port if port is not None else (443 if scheme == "https" else 80)
+        infos = _resolve_host_with_timeout(lower_host, resolved_port)
+        if not infos:
+            raise ValueError(f"Could not resolve host: {lower_host}")
         for info in infos:
             resolved_ip = info[4][0]
             if _is_forbidden_ip(resolved_ip):
                 raise ValueError("Links resolving to private or internal addresses are not allowed.")
 
-    return urlunparse(
-        (parsed.scheme.lower(), parsed.netloc, parsed.path, parsed.params, parsed.query, "")
-    )
+    return urlunparse((scheme, parsed.netloc, parsed.path, parsed.params, parsed.query, ""))
+
+
+def resolve_safe_redirect_url(current_url: str, location: str) -> str:
+    """Resolve an HTTP Location header relative to current_url and re-validate SSRF rules."""
+    if not location or not isinstance(location, str):
+        raise ValueError("Invalid redirect target.")
+    target = urljoin(current_url, location.strip())
+    return validate_public_url(target)
 
 
 def normalize_media_url(url: str) -> str:

@@ -3,32 +3,47 @@
 from __future__ import annotations
 
 import io
+import logging
+import math
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
 import httpx
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 import yt_dlp
 
 from .config import (
+    ALLOWED_IMAGE_CONTENT_TYPES,
     COOKIES_FILE,
-    DOWNLOAD_DIR,
+    ENABLE_REMOTE_YTDLP_JS,
+    FFMPEG_TIMEOUT_SECONDS,
+    MAX_BATCH_ZIP_BYTES,
+    MAX_DOWNLOAD_BYTES,
     MAX_GIF_DURATION_SECONDS,
+    MAX_MEDIA_DURATION_SECONDS,
     MAX_MULTI_ITEMS,
+    MAX_REDIRECTS,
+    MAX_THUMB_BYTES,
     REQUEST_TIMEOUT_SECONDS,
 )
 from .platforms import (
+    SUBTITLE_LANG_RE,
     detect_platform,
     extract_instagram_username,
     normalize_media_url,
+    resolve_safe_redirect_url,
     validate_public_url,
 )
+
+logger = logging.getLogger("clipvault.downloader")
+Image.MAX_IMAGE_PIXELS = 40_000_000  # Defend against image decompression bombs
 
 HASHTAG_RE = re.compile(r"#([\w\u0900-\u097F]+)")
 SAFE_STEM_RE = re.compile(r"[^\w\-. ]+", re.UNICODE)
@@ -53,7 +68,8 @@ def _ffmpeg_bin() -> str | None:
     try:
         import imageio_ffmpeg
         return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:
+    except Exception as exc:
+        logger.debug("imageio-ffmpeg unavailable: %s", exc)
         return None
 
 
@@ -76,7 +92,8 @@ def get_engine_info() -> dict[str, Any]:
             )
             first_line = (proc.stdout or "").splitlines()[0] if proc.stdout else ""
             ffmpeg_ver = first_line.strip()
-        except Exception:
+        except Exception as exc:
+            logger.debug("Failed to probe ffmpeg version: %s", exc)
             ffmpeg_ver = "available"
     return {
         "yt_dlp_version": yt_dlp.version.__version__,
@@ -131,10 +148,21 @@ def friendly_yt_dlp_error(exc: Exception, platform_name: str = "this site") -> s
         return f"{platform_name} temporarily rate-limited requests. Please wait a moment and try again."
     if "timed out" in low or "timeout" in low:
         return "The request timed out while contacting the source platform. Please try again."
-    # Strip ANSI codes and noisy yt-dlp prefix
+    # Log full error server-side; never reflect raw internals/paths to clients.
     clean = re.sub(r"\x1b\[[0-9;]*m", "", msg)
-    clean = re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*[^:]*:\s*)?", "", clean).strip()
-    return clean[:240] or f"Unable to process this {platform_name} link."
+    logger.warning("yt-dlp error (%s): %s", platform_name, clean[:400])
+    return f"Unable to process this {platform_name} link. Make sure it is public and supported."
+
+
+def _media_match_filter(info_dict: dict[str, Any], *, incomplete: bool = False) -> str | None:
+    if incomplete:
+        return None
+    if info_dict.get("is_live"):
+        return "Live streams are not supported."
+    duration = info_dict.get("duration")
+    if isinstance(duration, (int, float)) and duration > MAX_MEDIA_DURATION_SECONDS:
+        return f"Media exceeds the maximum allowed duration ({MAX_MEDIA_DURATION_SECONDS // 60} minutes)."
+    return None
 
 
 def _base_ydl_opts() -> dict[str, Any]:
@@ -147,9 +175,13 @@ def _base_ydl_opts() -> dict[str, Any]:
         "extractor_retries": 2,
         "fragment_retries": 2,
         "geo_bypass": True,
+        "restrictfilenames": True,
+        "max_filesize": MAX_DOWNLOAD_BYTES,
+        "match_filter": _media_match_filter,
+        "allowed_extractors": ["default", "-generic"],
     }
     node_path = shutil.which("node")
-    if node_path:
+    if node_path and ENABLE_REMOTE_YTDLP_JS:
         opts["js_runtimes"] = {"node": {"path": node_path}}
         opts["remote_components"] = ["ejs:github"]
     ff_bin = _ffmpeg_bin()
@@ -345,9 +377,17 @@ def _inspect_instagram_profile(username: str, url: str) -> dict[str, Any]:
         "Referer": f"https://www.instagram.com/{username}/",
     }
     try:
-        with httpx.Client(timeout=15.0, follow_redirects=True) as client:
-            resp = client.get(api_url, headers=headers)
-            if resp.status_code == 200:
+        current_url = api_url
+        with httpx.Client(timeout=15.0, follow_redirects=False) as client:
+            resp = None
+            for _ in range(MAX_REDIRECTS + 1):
+                candidate = client.get(current_url, headers=headers)
+                if candidate.status_code in {301, 302, 303, 307, 308}:
+                    current_url = resolve_safe_redirect_url(current_url, candidate.headers.get("location", ""))
+                    continue
+                resp = candidate
+                break
+            if resp is not None and resp.status_code == 200:
                 data = resp.json()
                 user = (data.get("data") or {}).get("user")
                 if user:
@@ -380,11 +420,10 @@ def _inspect_instagram_profile(username: str, url: str) -> dict[str, Any]:
                         "has_ffmpeg": has_ffmpeg(),
                         "supports_gif": False,
                     }
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Instagram profile lookup failed for %s: %s", username, exc)
     raise ValueError(
-        "Instagram restricted public profile lookup right now. Paste a specific public Reel or Post link instead, "
-        "or configure CLIPVAULT_COOKIES_FILE on a local server."
+        "Instagram restricted public profile lookup right now. Please paste a specific public Reel or Post link instead."
     )
 
 
@@ -550,33 +589,49 @@ def _run_ffmpeg(args: list[str], check_cancel: Callable[[], None]) -> None:
     check_cancel()
     ff_bin = _ffmpeg_bin()
     if not ff_bin:
-        raise RuntimeError("ffmpeg binary is not available on this server.")
-    proc = subprocess.Popen(
-        [ff_bin, "-y", "-hide_banner", "-loglevel", "error", *args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    while proc.poll() is None:
-        try:
-            check_cancel()
-        except JobCancelledError:
-            proc.terminate()
+        raise RuntimeError("Media processing tool is not available on this server.")
+    deadline = time.monotonic() + FFMPEG_TIMEOUT_SECONDS
+    with tempfile.TemporaryFile(mode="w+b") as stderr_file:
+        proc = subprocess.Popen(
+            [ff_bin, "-y", "-hide_banner", "-loglevel", "error", *args],
+            stdout=subprocess.DEVNULL,
+            stderr=stderr_file,
+        )
+        while proc.poll() is None:
             try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-            raise
-        time.sleep(0.2)
-    if proc.returncode != 0:
-        err = (proc.stderr.read() if proc.stderr else "").strip()
-        raise RuntimeError(err[:300] or "ffmpeg processing failed.")
+                check_cancel()
+            except JobCancelledError:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                raise
+            if time.monotonic() >= deadline:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                logger.warning("ffmpeg timed out after %ss", FFMPEG_TIMEOUT_SECONDS)
+                raise RuntimeError("Media processing timed out. Try trimming to a shorter clip.")
+            time.sleep(0.2)
+        if proc.returncode != 0:
+            stderr_file.seek(0, os.SEEK_END)
+            size = stderr_file.tell()
+            stderr_file.seek(max(0, size - 4096))
+            err = stderr_file.read().decode("utf-8", errors="replace").strip()
+            logger.warning("ffmpeg failed (rc=%s): %s", proc.returncode, err[:500])
+            raise RuntimeError("Media processing failed. Please try a different format or shorter clip.")
 
 
 def _find_downloaded_file(job_dir: Path, preferred_exts: tuple[str, ...] = ()) -> Path:
+    root = job_dir.resolve()
     candidates = [
         p for p in job_dir.iterdir()
-        if p.is_file() and not p.name.endswith((".part", ".ytdl", ".temp"))
+        if p.is_file()
+        and not p.name.endswith((".part", ".ytdl", ".temp"))
+        and p.resolve().is_relative_to(root)
     ]
     if not candidates:
         raise RuntimeError("No output file was produced.")
@@ -587,13 +642,40 @@ def _find_downloaded_file(job_dir: Path, preferred_exts: tuple[str, ...] = ()) -
     return max(candidates, key=lambda p: p.stat().st_size)
 
 
+def _safe_fetch_image_sync(image_url: str, *, max_bytes: int = MAX_THUMB_BYTES, timeout: float = 20.0) -> bytes:
+    current_url = validate_public_url(image_url)
+    with httpx.Client(timeout=timeout, follow_redirects=False, headers=COMMON_HEADERS) as client:
+        for _ in range(MAX_REDIRECTS + 1):
+            with client.stream("GET", current_url) as resp:
+                if resp.status_code in {301, 302, 303, 307, 308}:
+                    location = resp.headers.get("location", "")
+                    current_url = resolve_safe_redirect_url(current_url, location)
+                    continue
+                if resp.status_code != 200:
+                    raise ValueError("Could not download cover image from source.")
+                content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+                if content_type not in ALLOWED_IMAGE_CONTENT_TYPES:
+                    raise ValueError("Source did not return a supported raster image.")
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_bytes():
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ValueError("Cover image exceeds maximum allowed size.")
+                    chunks.append(chunk)
+                return b"".join(chunks)
+    raise ValueError("Too many redirects while fetching cover image.")
+
+
 def _download_image_as_jpg(image_url: str, output_path: Path) -> Path:
-    validate_public_url(image_url)
-    with httpx.Client(timeout=20.0, follow_redirects=True, headers=COMMON_HEADERS) as client:
-        resp = client.get(image_url)
-        resp.raise_for_status()
-        img = Image.open(io.BytesIO(resp.content)).convert("RGB")
-        img.save(output_path, format="JPEG", quality=94, optimize=True)
+    raw_bytes = _safe_fetch_image_sync(image_url, max_bytes=MAX_THUMB_BYTES, timeout=20.0)
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as opened:
+            img = opened.convert("RGB")
+            img.save(output_path, format="JPEG", quality=94, optimize=True)
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as exc:
+        logger.warning("Image conversion failed: %s", exc)
+        raise ValueError("Could not decode the cover image.") from exc
     return output_path
 
 
@@ -663,14 +745,17 @@ def execute_download(
 
     # Special case: Subtitle download (.srt)
     if mode == "subtitle":
-        on_progress({"stage": "Fetching captions", "progress": 30, "message": f"Fetching {subtitle_lang} subtitles…"})
+        clean_sub_lang = (subtitle_lang or "en").strip()
+        if not SUBTITLE_LANG_RE.fullmatch(clean_sub_lang):
+            raise ValueError("Invalid subtitle language code.")
+        on_progress({"stage": "Fetching captions", "progress": 30, "message": f"Fetching {clean_sub_lang} subtitles…"})
         opts = _base_ydl_opts()
         opts.update(
             {
                 "skip_download": True,
                 "writesubtitles": True,
                 "writeautomaticsub": True,
-                "subtitleslangs": [subtitle_lang or "en"],
+                "subtitleslangs": [clean_sub_lang],
                 "subtitlesformat": "srt/best",
                 "outtmpl": str(job_dir / "%(title).70s.%(ext)s"),
                 "postprocessors": [{"key": "FFmpegSubtitlesConvertor", "format": "srt"}] if has_ffmpeg() else [],
@@ -683,15 +768,22 @@ def execute_download(
             raise ValueError(friendly_yt_dlp_error(exc, platform["name"])) from exc
         out = _find_downloaded_file(job_dir, (".srt", ".vtt"))
         stem = sanitize_filename((info or {}).get("title") or out.stem)
-        final_out = job_dir / f"{stem}_{subtitle_lang}{out.suffix}"
-        if out != final_out:
-            out.rename(final_out)
+        final_out = (job_dir / f"{stem}_{clean_sub_lang}{out.suffix}").resolve()
+        if not final_out.is_relative_to(job_dir.resolve()):
+            raise ValueError("Invalid subtitle output path.")
+        try:
+            if out.resolve() != final_out:
+                out.rename(final_out)
+            size = final_out.stat().st_size
+        except OSError as exc:
+            logger.warning("Failed to save subtitle file: %s", exc)
+            raise RuntimeError("Could not save subtitle file.") from exc
         return {
             "path": final_out,
             "filename": final_out.name,
             "title": (info or {}).get("title") or stem,
             "mime": "application/x-subrip" if final_out.suffix == ".srt" else "text/vtt",
-            "size": final_out.stat().st_size,
+            "size": size,
             "platform": platform["id"],
             "thumbnail": (info or {}).get("thumbnail"),
         }
@@ -709,6 +801,8 @@ def execute_download(
             if d.get("status") == "downloading":
                 total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
                 dl = d.get("downloaded_bytes") or 0
+                if dl > MAX_DOWNLOAD_BYTES:
+                    raise ValueError("An item exceeds the server's maximum allowed download size.")
                 pct = min(82, 8 + int((dl / total) * 74)) if total else 35
                 on_progress(
                     {
@@ -716,7 +810,7 @@ def execute_download(
                         "progress": pct,
                         "speed": d.get("speed"),
                         "eta": d.get("eta"),
-                        "message": f"Saving item…",
+                        "message": "Saving item…",
                     }
                 )
 
@@ -736,43 +830,70 @@ def execute_download(
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(safe_url, download=True)
-        except JobCancelledError:
+        except (JobCancelledError, ValueError):
             raise
         except Exception as exc:
             raise ValueError(friendly_yt_dlp_error(exc, platform["name"])) from exc
 
+        items_root = items_dir.resolve()
         files = sorted(
             p for p in items_dir.iterdir()
-            if p.is_file() and not p.name.endswith((".part", ".ytdl", ".temp"))
+            if p.is_file()
+            and not p.name.endswith((".part", ".ytdl", ".temp"))
+            and p.resolve().is_relative_to(items_root)
         )
         if not files:
             raise ValueError("Could not download any items from this collection.")
+        skipped_count = max(0, len(indices) - len(files)) if indices else 0
         if len(files) == 1:
             single = files[0]
+            try:
+                size = single.stat().st_size
+            except OSError as exc:
+                logger.warning("Failed to stat multi-item file: %s", exc)
+                raise RuntimeError("Could not read downloaded item.") from exc
             return {
                 "path": single,
                 "filename": sanitize_filename(single.stem) + single.suffix,
                 "title": (info or {}).get("title") or single.stem,
                 "mime": "video/mp4" if single.suffix.lower() == ".mp4" else "application/octet-stream",
-                "size": single.stat().st_size,
+                "size": size,
                 "platform": platform["id"],
                 "thumbnail": (info or {}).get("thumbnail"),
+                "skipped_count": skipped_count,
             }
+
+        total_bytes = sum(f.stat().st_size for f in files)
+        if total_bytes > MAX_BATCH_ZIP_BYTES:
+            raise ValueError("Combined collection size exceeds the maximum ZIP limit.")
 
         on_progress({"stage": "Packing ZIP", "progress": 90, "message": f"Bundling {len(files)} items into ZIP…"})
         stem = sanitize_filename((info or {}).get("title") or f"{platform['id']}_collection")
         zip_path = job_dir / f"{stem}_{len(files)}_items.zip"
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
-            for f in files:
-                zf.write(f, arcname=sanitize_filename(f.stem) + f.suffix)
+        try:
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+                used_names: set[str] = set()
+                for f in files:
+                    arc = sanitize_filename(f.stem) + f.suffix
+                    counter = 2
+                    while arc in used_names:
+                        arc = f"{sanitize_filename(f.stem)}_{counter}{f.suffix}"
+                        counter += 1
+                    used_names.add(arc)
+                    zf.write(f, arcname=arc)
+            zip_size = zip_path.stat().st_size
+        except OSError as exc:
+            logger.warning("Failed to build multi-item ZIP: %s", exc)
+            raise RuntimeError("Could not bundle downloaded items into a ZIP file.") from exc
         return {
             "path": zip_path,
             "filename": zip_path.name,
             "title": (info or {}).get("title") or stem,
             "mime": "application/zip",
-            "size": zip_path.stat().st_size,
+            "size": zip_size,
             "platform": platform["id"],
             "thumbnail": (info or {}).get("thumbnail"),
+            "skipped_count": skipped_count,
         }
 
     # Standard single-item download: video, audio, or gif
@@ -786,6 +907,8 @@ def execute_download(
             last_emit["t"] = now
             total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
             downloaded = d.get("downloaded_bytes") or 0
+            if downloaded > MAX_DOWNLOAD_BYTES:
+                raise ValueError("This file exceeds the server's maximum allowed download size.")
             if total:
                 pct = int(min(78, 12 + (downloaded / total) * 66))
             else:
@@ -835,7 +958,7 @@ def execute_download(
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(safe_url, download=True)
-    except JobCancelledError:
+    except (JobCancelledError, ValueError):
         raise
     except Exception as exc:
         raise ValueError(friendly_yt_dlp_error(exc, platform["name"])) from exc
@@ -846,18 +969,35 @@ def execute_download(
     stem = sanitize_filename(title)
     thumb = (info or {}).get("thumbnail")
 
-    has_trim = (trim_start is not None and trim_start > 0) or (trim_end is not None and trim_end > 0)
+    safe_trim_start = (
+        float(trim_start)
+        if trim_start is not None and math.isfinite(float(trim_start)) and float(trim_start) >= 0
+        else None
+    )
+    safe_trim_end = (
+        float(trim_end)
+        if trim_end is not None and math.isfinite(float(trim_end)) and float(trim_end) > 0
+        else None
+    )
+    has_trim = (safe_trim_start is not None and safe_trim_start > 0) or (safe_trim_end is not None)
     trim_args: list[str] = []
     if has_trim:
-        start_val = max(0.0, float(trim_start or 0.0))
+        start_val = max(0.0, safe_trim_start or 0.0)
         trim_args += ["-ss", f"{start_val:.2f}"]
-        if trim_end is not None and float(trim_end) > start_val:
-            trim_args += ["-to", f"{float(trim_end):.2f}"]
+        if safe_trim_end is not None:
+            if safe_trim_end <= start_val:
+                raise ValueError("Trim end time must be greater than start time.")
+            trim_args += ["-to", f"{safe_trim_end:.2f}"]
 
     if mode == "audio":
         if not has_ffmpeg():
             final_path = job_dir / f"{stem}{raw_file.suffix}"
-            raw_file.rename(final_path)
+            try:
+                if raw_file != final_path:
+                    raw_file.rename(final_path)
+            except OSError as exc:
+                logger.warning("Failed to finalize audio file: %s", exc)
+                raise RuntimeError("Could not save the downloaded audio file.") from exc
             mime = "audio/mp4" if final_path.suffix == ".m4a" else "audio/mpeg"
         else:
             codec_map = {
@@ -873,12 +1013,17 @@ def execute_download(
             ff_args = ["-i", str(raw_file), *trim_args, "-vn", *codec_args, str(final_path)]
             _run_ffmpeg(ff_args, check_cancel)
             raw_file.unlink(missing_ok=True)
+        try:
+            size = final_path.stat().st_size
+        except OSError as exc:
+            logger.warning("Failed to stat audio output: %s", exc)
+            raise RuntimeError("Could not read the processed audio file.") from exc
         return {
             "path": final_path,
             "filename": final_path.name,
             "title": title,
             "mime": mime,
-            "size": final_path.stat().st_size,
+            "size": size,
             "platform": platform["id"],
             "thumbnail": thumb,
         }
@@ -888,10 +1033,10 @@ def execute_download(
             raise ValueError("GIF export requires ffmpeg on the server.")
         fps = max(6, min(20, int(gif_fps or 12)))
         width = max(240, min(720, int(gif_width or 480)))
-        start_val = max(0.0, float(trim_start or 0.0))
+        start_val = max(0.0, safe_trim_start or 0.0)
         duration_cap = MAX_GIF_DURATION_SECONDS
-        if trim_end is not None and float(trim_end) > start_val:
-            duration_cap = min(MAX_GIF_DURATION_SECONDS, float(trim_end) - start_val)
+        if safe_trim_end is not None and safe_trim_end > start_val:
+            duration_cap = min(MAX_GIF_DURATION_SECONDS, safe_trim_end - start_val)
         on_progress({"stage": "Creating GIF", "progress": 89, "message": f"Rendering {width}px GIF at {fps} fps…"})
         final_path = job_dir / f"{stem}.gif"
         vf = f"fps={fps},scale={width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse=dither=bayer"
@@ -900,12 +1045,17 @@ def execute_download(
             check_cancel,
         )
         raw_file.unlink(missing_ok=True)
+        try:
+            size = final_path.stat().st_size
+        except OSError as exc:
+            logger.warning("Failed to stat GIF output: %s", exc)
+            raise RuntimeError("Could not read the generated GIF file.") from exc
         return {
             "path": final_path,
             "filename": final_path.name,
             "title": title,
             "mime": "image/gif",
-            "size": final_path.stat().st_size,
+            "size": size,
             "platform": platform["id"],
             "thumbnail": thumb,
         }
@@ -946,15 +1096,24 @@ def execute_download(
     else:
         ext = raw_file.suffix.lower() or ".mp4"
         final_path = job_dir / f"{stem}{ext}"
-        if raw_file != final_path:
-            raw_file.rename(final_path)
+        try:
+            if raw_file != final_path:
+                raw_file.rename(final_path)
+        except OSError as exc:
+            logger.warning("Failed to finalize video file: %s", exc)
+            raise RuntimeError("Could not save the downloaded video file.") from exc
 
+    try:
+        size = final_path.stat().st_size
+    except OSError as exc:
+        logger.warning("Failed to stat video output: %s", exc)
+        raise RuntimeError("Could not read the processed video file.") from exc
     return {
         "path": final_path,
         "filename": final_path.name,
         "title": title,
         "mime": "video/mp4" if final_path.suffix.lower() == ".mp4" else "application/octet-stream",
-        "size": final_path.stat().st_size,
+        "size": size,
         "platform": platform["id"],
         "thumbnail": thumb,
     }
